@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - master
+  workflow_dispatch:
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -15,6 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Detect build system
         id: detect
@@ -129,7 +136,22 @@ jobs:
           emit_ml GAMES "$GAMES"
           emit CHANGELOG_FILE "$CHANGELOG_FILE"
 
+      - name: Check existing release
+        id: release_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.cfg.outputs.VERSION }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release tag ${TAG} already exists. Publish steps will be skipped."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Release tag ${TAG} does not exist yet."
+          fi
+
       - name: Set up Java
+        if: steps.release_check.outputs.exists != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -137,44 +159,58 @@ jobs:
           cache: ${{ steps.detect.outputs.TYPE }}
 
       - name: Build (Gradle)
-        if: steps.detect.outputs.TYPE == 'gradle'
+        if: steps.release_check.outputs.exists != 'true' && steps.detect.outputs.TYPE == 'gradle'
         shell: bash
         run: |
           chmod +x gradlew
           ./gradlew clean build
 
       - name: Build (Maven)
-        if: steps.detect.outputs.TYPE == 'maven'
+        if: steps.release_check.outputs.exists != 'true' && steps.detect.outputs.TYPE == 'maven'
         shell: bash
         run: mvn clean package
 
-      - name: Find JAR
+      - name: Find JARs
+        if: steps.release_check.outputs.exists != 'true'
         id: jar
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ -d "build/libs" ]; then
-            JAR="$(find build/libs -maxdepth 1 -type f -name '*.jar' \
-              ! -name '*-sources.jar' \
-              ! -name '*-javadoc.jar' \
-              ! -name '*-plain.jar' \
-              ! -name '*-original.jar' | head -n 1)"
-          else
-            JAR="$(find target -maxdepth 1 -type f -name '*.jar' \
-              ! -name '*-sources.jar' \
-              ! -name '*-javadoc.jar' \
-              ! -name 'original-*' | head -n 1)"
-          fi
+          JARS=""
+          for d in neoforge/build/libs fabric/build/libs forge/build/libs build/libs target; do
+            if [ -d "$d" ]; then
+              while IFS= read -r f; do
+                [ -n "$f" ] && JARS="${JARS}${f}"$'\n'
+              done < <(find "$d" -maxdepth 1 -type f -name '*.jar' \
+                ! -name '*-sources.jar' \
+                ! -name '*-javadoc.jar' \
+                ! -name '*-plain.jar' \
+                ! -name '*-dev.jar' \
+                ! -name '*-dev-shadow.jar' \
+                ! -name '*-original.jar' \
+                ! -name 'original-*' | sort)
+            fi
+          done
 
-          if [ -z "$JAR" ]; then
-            echo "No JAR file found"
+          JARS="$(printf '%s' "$JARS" | sed '/^$/d' | awk '!seen[$0]++')"
+
+          if [ -z "$JARS" ]; then
+            echo "No JAR files found"
             exit 1
           fi
 
-          echo "JAR=$JAR" >> "$GITHUB_OUTPUT"
+          echo "Found JARs:"
+          printf '%s\n' "$JARS"
+
+          {
+            echo "JARS<<EOF"
+            printf '%s\n' "$JARS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Extract changelog
+        if: steps.release_check.outputs.exists != 'true'
         id: changelog
         shell: bash
         run: |
@@ -192,6 +228,10 @@ jobs:
             p==1 { print }
           ' "$FILE" > latest.md
 
+          # Trim leading/trailing blank lines
+          sed -i '/./,$!d' latest.md
+          sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' latest.md || true
+
           {
             echo "MARKDOWN<<EOF"
             cat latest.md
@@ -203,7 +243,6 @@ jobs:
 
             in_list=0
             in_sublist=0
-            prev_indent=0
 
             close_sublist() {
               if [ "$in_sublist" -eq 1 ]; then
@@ -222,10 +261,10 @@ jobs:
 
             echo "<ul>"
 
-            while IFS= read -r line; do
+            while IFS= read -r line || [ -n "$line" ]; do
               [ -z "${line//[[:space:]]/}" ] && continue
 
-              trimmed="$(printf '%s' "$line" | sed 's/^ *//;s/ *$//')"
+              trimmed="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
               indent=$(printf '%s' "$line" | awk '{ match($0, /^[ ]*/); print RLENGTH }')
 
               if [[ "$trimmed" == "- "* ]]; then
@@ -254,9 +293,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish
+        if: steps.release_check.outputs.exists != 'true'
         uses: Kir-Antipov/mc-publish@v3
         with:
-          files: ${{ steps.jar.outputs.JAR }}
+          files: ${{ steps.jar.outputs.JARS }}
 
           modrinth-id: ${{ steps.cfg.outputs.MODRINTH_ID }}
           modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
@@ -268,16 +308,17 @@ jobs:
           version: ${{ steps.cfg.outputs.VERSION }}
           version-type: release
 
-          changelog: ${{ steps.changelog.outputs.HTML }}
+          changelog: ${{ steps.changelog.outputs.MARKDOWN }}
           curseforge-changelog: ${{ steps.changelog.outputs.HTML }}
 
           loaders: ${{ steps.cfg.outputs.LOADERS }}
           game-versions: ${{ steps.cfg.outputs.GAMES }}
 
       - name: GitHub Release
+        if: steps.release_check.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.cfg.outputs.VERSION }}
           name: ${{ steps.cfg.outputs.NAME }} ${{ steps.cfg.outputs.VERSION }}
           body: ${{ steps.changelog.outputs.MARKDOWN }}
-          files: ${{ steps.jar.outputs.JAR }}
+          files: ${{ steps.jar.outputs.JARS }}

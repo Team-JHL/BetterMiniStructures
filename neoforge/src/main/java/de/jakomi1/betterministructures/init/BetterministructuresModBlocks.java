@@ -1,6 +1,5 @@
 package de.jakomi1.betterministructures.init;
 
-
 import de.jakomi1.betterministructures.BetterministructuresMod;
 import de.jakomi1.betterministructures.block.GraveStoneBlock;
 import net.minecraft.world.level.block.Block;

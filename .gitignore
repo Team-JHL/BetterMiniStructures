@@ -5,3 +5,15 @@
 /structures/
 /assets/
 /run/
+/runs/
+**/build/
+**/.gradle/
+**/runs/
+**/run/
+.classpath
+.project
+.settings/
+*.iml
+*.ipr
+*.iws
+out/

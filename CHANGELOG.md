@@ -1,3 +1,9 @@
+## 1.2.0
+- added Fabric support (multiloader: NeoForge + Fabric)
+- unified shared code and resources for both loaders
+- improved release workflow (duplicate-release guard, manual trigger, correct Modrinth markdown changelog)
+- improved description workflow (manual trigger, optional CurseForge description sync)
+
 ## 1.1.0
 - updated to neoforge 1.21.1
 - added fastStats support

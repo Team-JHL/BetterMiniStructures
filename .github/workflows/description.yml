@@ -4,6 +4,11 @@ on:
   push:
     branches: [ master ]
     paths: [ "DESCRIPTION.html" ]
+  workflow_dispatch:
+
+concurrency:
+  group: description-master
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -62,11 +67,18 @@ jobs:
           jq -Rs '{body: .}' DESCRIPTION.html > payload_modrinth.json
 
       - name: Update Modrinth project description
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
         shell: bash
         run: |
+          if [ -z "${MODRINTH_TOKEN:-}" ]; then
+            echo "MODRINTH_TOKEN fehlt, Modrinth-Update wird übersprungen."
+            exit 0
+          fi
+
           http_code=$(curl -s -o response.json -w "%{http_code}" \
             -X PATCH "https://api.modrinth.com/v2/project/${{ steps.cfg.outputs.MODRINTH_ID }}" \
-            -H "Authorization: ${{ secrets.MODRINTH_TOKEN }}" \
+            -H "Authorization: ${MODRINTH_TOKEN}" \
             -H "Content-Type: application/json" \
             --data @payload_modrinth.json)
 
@@ -77,3 +89,33 @@ jobs:
           fi
 
           echo "Modrinth Beschreibung erfolgreich aktualisiert."
+
+      - name: Update CurseForge project description
+        if: steps.cfg.outputs.CURSEFORGE_ID != ''
+        continue-on-error: true
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          CURSEFORGE_ID: ${{ steps.cfg.outputs.CURSEFORGE_ID }}
+        shell: bash
+        run: |
+          if [ -z "${CURSEFORGE_TOKEN:-}" ]; then
+            echo "CURSEFORGE_TOKEN fehlt, CurseForge-Update wird übersprungen."
+            exit 0
+          fi
+
+          jq -Rs '{body: .}' DESCRIPTION.html > payload_curseforge.json
+
+          http_code=$(curl -s -o response_cf.json -w "%{http_code}" \
+            -X POST "https://api.curseforge.com/v1/mods/${CURSEFORGE_ID}/description" \
+            -H "x-api-key: ${CURSEFORGE_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json" \
+            --data @payload_curseforge.json)
+
+          if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+            echo "CurseForge Update fehlgeschlagen: HTTP $http_code"
+            cat response_cf.json || true
+            exit 1
+          fi
+
+          echo "CurseForge Beschreibung erfolgreich aktualisiert."
