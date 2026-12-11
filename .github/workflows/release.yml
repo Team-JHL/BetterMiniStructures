@@ -177,37 +177,57 @@ jobs:
         run: |
           set -euo pipefail
 
-          JARS=""
-          for d in neoforge/build/libs fabric/build/libs forge/build/libs build/libs target; do
-            if [ -d "$d" ]; then
-              while IFS= read -r f; do
-                [ -n "$f" ] && JARS="${JARS}${f}"$'\n'
-              done < <(find "$d" -maxdepth 1 -type f -name '*.jar' \
+          find_jar() {
+            local dir="$1"
+            if [ -d "$dir" ]; then
+              find "$dir" -maxdepth 1 -type f -name '*.jar' \
                 ! -name '*-sources.jar' \
                 ! -name '*-javadoc.jar' \
                 ! -name '*-plain.jar' \
                 ! -name '*-dev.jar' \
                 ! -name '*-dev-shadow.jar' \
                 ! -name '*-original.jar' \
-                ! -name 'original-*' | sort)
+                ! -name 'original-*' | sort | head -n 1
             fi
-          done
+          }
 
-          JARS="$(printf '%s' "$JARS" | sed '/^$/d' | awk '!seen[$0]++')"
+          NEOFORGE_JAR="$(find_jar neoforge/build/libs)"
+          FABRIC_JAR="$(find_jar fabric/build/libs)"
+          FORGE_JAR="$(find_jar forge/build/libs)"
+          ROOT_JAR=""
+          if [ -z "$NEOFORGE_JAR" ] && [ -z "$FABRIC_JAR" ] && [ -z "$FORGE_JAR" ]; then
+            ROOT_JAR="$(find_jar build/libs)"
+            if [ -z "$ROOT_JAR" ]; then
+              ROOT_JAR="$(find_jar target)"
+            fi
+          fi
 
-          if [ -z "$JARS" ]; then
+          if [ -z "$NEOFORGE_JAR" ] && [ -z "$FABRIC_JAR" ] && [ -z "$FORGE_JAR" ] && [ -z "$ROOT_JAR" ]; then
             echo "No JAR files found"
             exit 1
           fi
 
-          echo "Found JARs:"
-          printf '%s\n' "$JARS"
+          echo "NEOFORGE_JAR=$NEOFORGE_JAR" >> "$GITHUB_OUTPUT"
+          echo "FABRIC_JAR=$FABRIC_JAR" >> "$GITHUB_OUTPUT"
+          echo "FORGE_JAR=$FORGE_JAR" >> "$GITHUB_OUTPUT"
+          echo "ROOT_JAR=$ROOT_JAR" >> "$GITHUB_OUTPUT"
+
+          FILES=""
+          for f in "$NEOFORGE_JAR" "$FABRIC_JAR" "$FORGE_JAR" "$ROOT_JAR"; do
+            if [ -n "$f" ]; then
+              FILES="${FILES}${f}"$'\n'
+            fi
+          done
+          FILES="$(printf '%s' "$FILES" | sed '/^$/d')"
 
           {
-            echo "JARS<<EOF"
-            printf '%s\n' "$JARS"
+            echo "FILES<<EOF"
+            printf '%s\n' "$FILES"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
+
+          echo "Found JARs:"
+          printf '%s\n' "$FILES"
 
       - name: Extract changelog
         if: steps.release_check.outputs.exists != 'true'
@@ -292,11 +312,77 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Publish
-        if: steps.release_check.outputs.exists != 'true'
+      - name: Publish NeoForge
+        if: steps.release_check.outputs.exists != 'true' && steps.jar.outputs.NEOFORGE_JAR != ''
         uses: Kir-Antipov/mc-publish@v3
         with:
-          files: ${{ steps.jar.outputs.JARS }}
+          files: ${{ steps.jar.outputs.NEOFORGE_JAR }}
+
+          modrinth-id: ${{ steps.cfg.outputs.MODRINTH_ID }}
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+
+          curseforge-id: ${{ steps.cfg.outputs.CURSEFORGE_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+
+          name: ${{ steps.cfg.outputs.NAME }} ${{ steps.cfg.outputs.VERSION }} (NeoForge)
+          version: ${{ steps.cfg.outputs.VERSION }}-neoforge
+          version-type: release
+
+          changelog: ${{ steps.changelog.outputs.MARKDOWN }}
+          curseforge-changelog: ${{ steps.changelog.outputs.HTML }}
+
+          loaders: neoforge
+          game-versions: ${{ steps.cfg.outputs.GAMES }}
+
+      - name: Publish Fabric
+        if: steps.release_check.outputs.exists != 'true' && steps.jar.outputs.FABRIC_JAR != ''
+        uses: Kir-Antipov/mc-publish@v3
+        with:
+          files: ${{ steps.jar.outputs.FABRIC_JAR }}
+
+          modrinth-id: ${{ steps.cfg.outputs.MODRINTH_ID }}
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+
+          curseforge-id: ${{ steps.cfg.outputs.CURSEFORGE_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+
+          name: ${{ steps.cfg.outputs.NAME }} ${{ steps.cfg.outputs.VERSION }} (Fabric)
+          version: ${{ steps.cfg.outputs.VERSION }}-fabric
+          version-type: release
+
+          changelog: ${{ steps.changelog.outputs.MARKDOWN }}
+          curseforge-changelog: ${{ steps.changelog.outputs.HTML }}
+
+          loaders: fabric
+          game-versions: ${{ steps.cfg.outputs.GAMES }}
+
+      - name: Publish Forge
+        if: steps.release_check.outputs.exists != 'true' && steps.jar.outputs.FORGE_JAR != ''
+        uses: Kir-Antipov/mc-publish@v3
+        with:
+          files: ${{ steps.jar.outputs.FORGE_JAR }}
+
+          modrinth-id: ${{ steps.cfg.outputs.MODRINTH_ID }}
+          modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
+
+          curseforge-id: ${{ steps.cfg.outputs.CURSEFORGE_ID }}
+          curseforge-token: ${{ secrets.CURSEFORGE_TOKEN }}
+
+          name: ${{ steps.cfg.outputs.NAME }} ${{ steps.cfg.outputs.VERSION }} (Forge)
+          version: ${{ steps.cfg.outputs.VERSION }}-forge
+          version-type: release
+
+          changelog: ${{ steps.changelog.outputs.MARKDOWN }}
+          curseforge-changelog: ${{ steps.changelog.outputs.HTML }}
+
+          loaders: forge
+          game-versions: ${{ steps.cfg.outputs.GAMES }}
+
+      - name: Publish (single jar)
+        if: steps.release_check.outputs.exists != 'true' && steps.jar.outputs.ROOT_JAR != ''
+        uses: Kir-Antipov/mc-publish@v3
+        with:
+          files: ${{ steps.jar.outputs.ROOT_JAR }}
 
           modrinth-id: ${{ steps.cfg.outputs.MODRINTH_ID }}
           modrinth-token: ${{ secrets.MODRINTH_TOKEN }}
@@ -321,4 +407,4 @@ jobs:
           tag_name: v${{ steps.cfg.outputs.VERSION }}
           name: ${{ steps.cfg.outputs.NAME }} ${{ steps.cfg.outputs.VERSION }}
           body: ${{ steps.changelog.outputs.MARKDOWN }}
-          files: ${{ steps.jar.outputs.JARS }}
+          files: ${{ steps.jar.outputs.FILES }}
